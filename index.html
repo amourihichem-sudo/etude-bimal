@@ -452,12 +452,15 @@ function renderHome() {
       ${dr.map(d => `<button class="item" onclick="openDraft('${esc(d.k)}')"><span><strong>${esc(d.label)}</strong><small>Dernière saisie le ${esc(frStamp(d.t))}</small></span><span class="tag warn">Reprendre</span></button>`).join('')}
     </div></section>` : ''}
     <button class="btn pri big" onclick="startFiche()">Nouvelle fiche (une cheville)</button>
-    <p style="margin:10px 0 0"><button class="btn" style="width:100%" onclick="viewDashboard()">Tableau de bord de l'étude</button></p>
+    <p style="margin:10px 0 0"><button class="btn" style="width:100%" onclick="viewMyDashboard()">Mon tableau de bord</button></p>
+    ${store.get('bim_resp') ? `<p style="margin:10px 0 0"><button class="btn" style="width:100%" onclick="viewRespDashboard()">Tableau de bord de l'étude (responsable)</button></p>` : ''}
     ${inc.length ? `<section class="sec"><h2>Fiches à compléter (${inc.length})</h2><div class="list">${inc.map(row).join('')}</div></section>` : ''}
     <section class="sec"><h2>Mes fiches (${m.length})</h2>
       <p class="note">Fiches créées sur ce téléphone : vous seul pouvez les rouvrir.</p>
       ${m.length ? `<input class="search" id="q" type="search" placeholder="N° de dossier ou N° de fiche" aria-label="Rechercher une fiche"><div id="plist" class="list">${m.map(row).join('')}</div>` : '<div class="empty">Aucune fiche pour l\'instant. Commencez par « Nouvelle fiche ».</div>'}
-    </section></main>`;
+    </section>
+    ${store.get('bim_resp') ? '' : '<p style="text-align:center;margin:28px 0 0"><button class="link" style="color:var(--muted)" onclick="viewRespDashboard()">Accès responsable</button></p>'}
+    </main>`;
   const q = document.getElementById('q');
   if (q) q.oninput = () => {
     const s = q.value.trim().toLowerCase();
@@ -465,24 +468,49 @@ function renderHome() {
   };
 }
 
-/* ---------- Tableau de bord ---------- */
-async function viewDashboard() {
+/* ---------- Tableaux de bord ----------
+   « Mon tableau de bord » : les fiches de ce téléphone seulement (le serveur vérifie leurs clés).
+   Tableau de bord de l'étude : réservé au responsable, avec le code qu'il a défini dans le Google Sheet ;
+   le code est gardé sur son téléphone après une première saisie correcte. */
+async function viewMyDashboard() {
   S.form = null;
-  loading('Calcul du tableau de bord…');
-  try { renderDashboard(await api('getDashboard')); window.scrollTo(0, 0); } catch (e) { fail(e); }
+  loading('Calcul de votre tableau de bord…');
+  try { renderDashboard(await api('getMyDashboard', mine.all().map(x => ({ id: x.id, key: x.key })))); window.scrollTo(0, 0); } catch (e) { fail(e); }
 }
+async function viewRespDashboard() {
+  let code = store.get('bim_resp');
+  if (!code) {
+    const a = await dialog(`<p><b>Accès responsable</b><br>Tapez le code du responsable de l'étude. Les résidents n'en ont pas besoin : leur tableau de bord est « Mon tableau de bord ».</p>
+      <input type="password" autocomplete="off" aria-label="Code du responsable" style="text-transform:none">`, [{ l: 'Annuler' }, { l: 'Valider', pri: 1 }]);
+    if (a.i !== 1 || !String(a.val || '').trim()) return;
+    code = String(a.val).trim();
+  }
+  S.form = null;
+  loading('Calcul du tableau de bord de l\'étude…');
+  try {
+    const D = await api('getDashboard', code);
+    store.set('bim_resp', code);
+    renderDashboard(D); window.scrollTo(0, 0);
+  } catch (e) {
+    if (e && e.message !== NET_ERR) store.del('bim_resp');
+    fail(e);
+  }
+}
+function forgetResp() { store.del('bim_resp'); toast('Code du responsable effacé de ce téléphone.'); viewHome(); }
 function renderDashboard(D) {
   const pct = (a, b) => b ? Math.round(100 * a / b) + ' %' : '–';
+  const perso = !!D.perso;
   $app.innerHTML = topBar() + `<main class="wrap dash">
     <button class="link back" onclick="viewHome()">Retour à l'accueil</button>
-    <h1>Tableau de bord de l'étude</h1>
-    <section class="dgoal"><div class="dgoal-n"><b>${D.total}</b> fracture${D.total > 1 ? 's' : ''} saisie${D.total > 1 ? 's' : ''}${D.objectif ? ` sur un objectif minimal de ${D.objectif}` : ''}</div>
+    <h1>${perso ? 'Mon tableau de bord' : 'Tableau de bord de l\'étude (responsable)'}</h1>
+    ${perso ? '<p class="note" style="margin-top:-6px">Vos fiches seulement : celles créées sur ce téléphone.</p>' : ''}
+    <section class="dgoal"><div class="dgoal-n"><b>${D.total}</b> fracture${D.total > 1 ? 's' : ''} saisie${D.total > 1 ? 's' : ''}${D.objectif ? ` sur un objectif minimal de ${D.objectif}${perso ? ' pour vos années' : ''}` : ''}</div>
       ${D.objectif ? `<div class="dprog"><b style="width:${Math.min(100, Math.round(100 * D.total / D.objectif))}%"></b></div>` : ''}
-      <small>Groupe orthopédique : <b>${D.ortho}</b> · groupe chirurgical : <b>${D.chir}</b>. Le calcul du nombre de sujets demande au moins 57 orthopédiques et 114 chirurgicaux revus avec un OMAS.</small></section>
+      <small>Groupe orthopédique : <b>${D.ortho}</b> · groupe chirurgical : <b>${D.chir}</b>.${perso ? '' : ' Le calcul du nombre de sujets demande au moins 57 orthopédiques et 114 chirurgicaux revus avec un OMAS.'}</small></section>
     <section class="sec"><h2>Par année du traitement</h2>
-      <div style="overflow-x:auto"><table class="dtab"><thead><tr><th>Année</th><th>Résident</th><th>Saisies</th><th>Objectif</th><th>Ortho.</th><th>Chir.</th><th>Complètes</th><th>Revus</th></tr></thead><tbody>
-      ${D.annees.map(a => `<tr><td>${a.annee}</td><td style="text-align:left">${esc(a.resident || '–')}</td><td>${a.n}</td><td>${a.objectif || '–'}</td><td>${a.ortho}</td><td>${a.chir}</td><td>${a.completes}</td><td>${a.revus}</td></tr>`).join('')}
-      </tbody></table></div></section>
+      ${D.annees.length ? `<div style="overflow-x:auto"><table class="dtab"><thead><tr><th>Année</th>${perso ? '' : '<th>Résident</th>'}<th>Saisies</th><th>Objectif</th><th>Ortho.</th><th>Chir.</th><th>Complètes</th><th>Revus</th></tr></thead><tbody>
+      ${D.annees.map(a => `<tr><td>${a.annee}</td>${perso ? '' : `<td style="text-align:left">${esc(a.resident || '–')}</td>`}<td>${a.n}</td><td>${a.objectif || '–'}</td><td>${a.ortho}</td><td>${a.chir}</td><td>${a.completes}</td><td>${a.revus}</td></tr>`).join('')}
+      </tbody></table></div>` : '<div class="empty">Aucune fiche pour l\'instant.</div>'}</section>
     <div class="dcards">
       <div><span>Fiches complètes</span><b>${pct(D.completes, D.total)}</b><small>${D.completes} sur ${D.total}</small></div>
       <div><span>Patients revus en consultation</span><b>${pct(D.revus, D.total)}</b><small>${D.revus} sur ${D.total}</small></div>
@@ -490,11 +518,12 @@ function renderDashboard(D) {
       <div><span>Conversions / réinterventions</span><b>${D.conversions} / ${D.reinterventions}</b><small>ostéosynthèses secondaires / toutes réinterventions</small></div>
       <div><span>Décès / perdus de vue</span><b>${D.decedes} / ${D.perdus}</b><small>au dernier recul</small></div>
     </div>
-    <section class="sec"><h2>Par résident</h2>
-      ${D.residents.length ? `<div style="overflow-x:auto"><table class="dtab"><thead><tr><th>Résident</th><th>Saisis</th><th>Complètes</th></tr></thead><tbody>
+    ${perso ? '' : `<section class="sec"><h2>Par résident</h2>
+      ${D.residents.length ? `<div style="overflow-x:auto"><table class="dtab"><thead><tr><th>Résident</th><th>Saisies</th><th>Complètes</th></tr></thead><tbody>
       ${D.residents.map(r => `<tr><td>${esc(r.nom)}</td><td>${r.n}</td><td>${r.completes}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">Aucune fiche pour l\'instant.</div>'}
-    </section>
+    </section>`}
     <p class="note">Chiffres provisoires, calculés le ${frDate(D.today)} à partir des fiches enregistrées.</p>
+    ${perso ? '' : '<p style="text-align:center"><button class="link" onclick="forgetResp()">Effacer le code du responsable de ce téléphone</button></p>'}
   </main>`;
 }
 
